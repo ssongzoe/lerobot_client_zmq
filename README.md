@@ -68,6 +68,28 @@ The rollout requires the robot's configured cameras and grippers to be available
 
 
 
+## Interactive Pause / Resume
+
+Run the same rollout command in an interactive Linux terminal (including SSH with a TTY).
+
+- `s`: discard pending policy actions, cancel the local outstanding inference request,
+  clear the interpolator, stop a moving mobile base, and call the robot driver's
+  `move_to_ready_pose()` with its default timing.
+- `f`: resume from a fresh observation after the ready-pose call succeeds.
+  Keys typed during the ready-pose call are processed after it returns.
+- `Ctrl+C`: exit as before.
+
+No additional gripper-open command is issued. The driver's ready-pose behavior
+still applies. Ensure the robot's path to ready pose is clear and any held
+object is safe before pressing `s`. This is an operator control, not an
+emergency stop. If the ready-pose call fails, the client remains paused;
+press `s` to retry. Noninteractive runs retain the existing behavior.
+
+Supported for both policy adapters when the robot driver provides
+`move_to_ready_pose()`, including Pi0.5 metadata mode. No changes to the
+policy server are needed. An abandoned request may still be computing on the
+server, so the first resumed response can be delayed.
+
 ## Optional: Dataset Metadata
 
 For users who wish to use a different observation or action configuration, the Pi0.5 backend optionally supports metadata-driven feature mapping using the LeRobot dataset's `meta/info.json`.
