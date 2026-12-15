@@ -9,6 +9,8 @@ client inside the inference worker. A ping on the main thread may use the
 standalone ping_server() helper, which creates and closes its own socket.
 """
 import io
+import time
+from collections.abc import Callable
 from typing import Any
 
 import msgpack
@@ -78,15 +80,37 @@ class ZMQClient:
         self.sock.setsockopt(zmq.LINGER, 0)
         self.sock.connect(self.address)
         self._closed = False
+        self.timeout_ms = timeout_ms
 
-    def _call(self, endpoint: str, data: dict[str, Any] | None = None) -> Any:
+    def _wait_io(self, event: int, cancelled: Callable[[], bool]) -> None:
+        deadline = time.monotonic() + self.timeout_ms / 1000
+        while True:
+            if cancelled():
+                raise InterruptedError("ZMQ request cancelled")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise zmq.Again()
+            if self.sock.poll(timeout=min(100, max(1, int(remaining * 1000))), flags=event):
+                if cancelled():
+                    raise InterruptedError("ZMQ request cancelled")
+                return
+
+    def _call(self, endpoint: str, data: dict[str, Any] | None = None,
+              *, cancelled: Callable[[], bool] | None = None) -> Any:
         request: dict[str, Any] = {"endpoint": endpoint}
         if data is not None:
             request["data"] = data
 
         try:
-            self.sock.send(MsgSerializer.to_bytes(request))
-            raw = self.sock.recv()
+            encoded = MsgSerializer.to_bytes(request)
+            if cancelled is None:
+                self.sock.send(encoded)
+                raw = self.sock.recv()
+            else:
+                self._wait_io(zmq.POLLOUT, cancelled)
+                self.sock.send(encoded, flags=zmq.NOBLOCK)
+                self._wait_io(zmq.POLLIN, cancelled)
+                raw = self.sock.recv(flags=zmq.NOBLOCK)
         except zmq.Again as exc:
             raise TimeoutError(f"Server response timeout (endpoint={endpoint})") from exc
         except zmq.ZMQError as exc:
@@ -108,6 +132,8 @@ class ZMQClient:
         self,
         observation: dict[str, Any],
         options: dict[str, Any] | None = None,
+        *,
+        cancelled: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """Return the server's action dict, without modifying any values.
 
@@ -117,6 +143,7 @@ class ZMQClient:
         response = self._call(
             "get_action",
             {"observation": observation, "options": options},
+            cancelled=cancelled,
         )
         if isinstance(response, (list, tuple)) and len(response) >= 1:
             return dict(tuple(response)[0])
