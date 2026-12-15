@@ -94,13 +94,18 @@ class RolloutTests(unittest.TestCase):
         rollout.writer = Mock()
         entered = threading.Event()
         release = threading.Event()
-        returned = threading.Event()
+        next_request = threading.Event()
+        finish = threading.Event()
 
         def delayed_reply(payload, *, cancelled):
+            if payload.get("fresh"):
+                next_request.set()
+                if not finish.wait(2):
+                    raise RuntimeError("test timed out")
+                return {}
             entered.set()
             if not release.wait(2):
                 raise RuntimeError("test timed out")
-            returned.set()
             return {}
 
         transport = Mock()
@@ -113,14 +118,17 @@ class RolloutTests(unittest.TestCase):
                 self.assertTrue(entered.wait(2))
                 rollout._pause_and_ready()
                 rollout._resume_from_pause()
+                rollout.remote_observation_queue.put_nowait((rollout._generation, None, {"fresh": True}))
                 release.set()
-                self.assertTrue(returned.wait(2))
-                # The worker can only reach the next request if the old
-                # response was rejected before dereferencing its observation.
+                # The next request proves the old reply was rejected while
+                # still running, before shutdown could mask a regression.
+                self.assertTrue(next_request.wait(2))
                 self.assertFalse(rollout._accept_generation(0))
+                rollout.writer.raw_action.assert_not_called()
             finally:
                 release.set()
                 rollout.shutdown_event.set()
+                finish.set()
                 worker.join(2)
         self.assertFalse(worker.is_alive())
         self.assertIsNone(rollout.worker_error)
